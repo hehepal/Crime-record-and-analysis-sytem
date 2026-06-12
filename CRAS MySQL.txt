@@ -1,0 +1,726 @@
+-- final_project.sql
+-- Crime Record and Analysis System (CRAS) 
+
+-- =========================
+-- DROP existing objects (safe to re-run)
+-- =========================
+DROP EVENT IF EXISTS evt_inactive_cases;
+
+DROP TRIGGER IF EXISTS trg_BI_Crime;
+DROP TRIGGER IF EXISTS trg_BI_CaseAssignment;
+DROP TRIGGER IF EXISTS trg_AI_CaseAssignment;
+DROP TRIGGER IF EXISTS trg_AU_Suspect;
+DROP TRIGGER IF EXISTS trg_BD_Crime;
+DROP TRIGGER IF EXISTS trg_BD_Evidence;
+DROP TRIGGER IF EXISTS trg_Crime_Surge;
+DROP TRIGGER IF EXISTS trg_Audit_Crime_Insert;
+DROP TRIGGER IF EXISTS trg_Audit_Crime_Update;
+DROP TRIGGER IF EXISTS trg_Audit_Crime_Delete;
+DROP TRIGGER IF EXISTS trg_Audit_Evidence_Insert;
+DROP TRIGGER IF EXISTS trg_Audit_Suspect_Update;
+DROP TRIGGER IF EXISTS trg_Audit_Assignment;
+DROP TRIGGER IF EXISTS trg_Validate_Crime_Status;
+DROP TRIGGER IF EXISTS trg_Validate_Suspect_Status;
+
+DROP VIEW IF EXISTS Active_Investigations;
+DROP VIEW IF EXISTS Solved_Cases_Summary;
+DROP VIEW IF EXISTS Repeat_Offenders;
+DROP VIEW IF EXISTS Officer_Workload;
+DROP VIEW IF EXISTS Crime_Overview;
+
+DROP PROCEDURE IF EXISTS Add_New_Crime;
+DROP PROCEDURE IF EXISTS Assign_Officer;
+DROP PROCEDURE IF EXISTS Close_Case;
+DROP PROCEDURE IF EXISTS Add_Suspect_Victim;
+DROP PROCEDURE IF EXISTS Crime_Prone_Areas;
+
+DROP FUNCTION IF EXISTS Crime_Count_By_Area;
+DROP FUNCTION IF EXISTS Case_Duration;
+DROP FUNCTION IF EXISTS Repeat_Offender_Count;
+
+DROP TABLE IF EXISTS Alerts;
+DROP TABLE IF EXISTS Investigation_Log;
+DROP TABLE IF EXISTS Audit_Log;
+DROP TABLE IF EXISTS Case_Assignment;
+DROP TABLE IF EXISTS Evidence;
+DROP TABLE IF EXISTS Witness;
+DROP TABLE IF EXISTS Suspect;
+DROP TABLE IF EXISTS Victim;
+DROP TABLE IF EXISTS Crime;
+DROP TABLE IF EXISTS User_Login;
+DROP TABLE IF EXISTS Police_Officer;
+DROP TABLE IF EXISTS Location;
+DROP TABLE IF EXISTS Crime_Type;
+
+-- =========================
+-- SECTION 1: TABLES (schema)
+-- =========================
+
+CREATE TABLE Crime_Type (
+    crime_type_id   INT AUTO_INCREMENT PRIMARY KEY,
+    name            VARCHAR(50) NOT NULL UNIQUE
+);
+
+CREATE TABLE Location (
+    location_id     INT AUTO_INCREMENT PRIMARY KEY,
+    area_name       VARCHAR(100) NOT NULL UNIQUE,
+    address         VARCHAR(255)
+);
+
+CREATE TABLE Police_Officer (
+    officer_id      INT AUTO_INCREMENT PRIMARY KEY,
+    name            VARCHAR(100) NOT NULL,
+    Officer_rank    VARCHAR(50),
+    department      VARCHAR(100),
+    badge_no        VARCHAR(20) NOT NULL UNIQUE,
+    active_cases    INT NOT NULL DEFAULT 0,
+    contact         VARCHAR(50)
+);
+
+CREATE TABLE User_Login (
+    user_id         INT AUTO_INCREMENT PRIMARY KEY,
+    username        VARCHAR(50) NOT NULL UNIQUE,
+    password_hash   VARCHAR(255) NOT NULL,
+    role            ENUM('Administrator','Officer','Clerk') NOT NULL,
+    officer_id      INT NULL,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_user_officer FOREIGN KEY (officer_id) REFERENCES Police_Officer(officer_id)
+);
+
+CREATE TABLE Crime (
+    crime_id        INT AUTO_INCREMENT PRIMARY KEY,
+    case_file_no    VARCHAR(30)  UNIQUE,
+    crime_type_id   INT NOT NULL,
+    location_id     INT NOT NULL,
+    date_reported   DATE NOT NULL,
+    date_closed     DATE,
+    status          VARCHAR(30) NOT NULL DEFAULT 'Open',
+    description     TEXT,
+    created_by      INT,
+    last_updated    TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_crime_type FOREIGN KEY (crime_type_id) REFERENCES Crime_Type(crime_type_id),
+    CONSTRAINT fk_crime_location FOREIGN KEY (location_id) REFERENCES Location(location_id)
+    -- Note: CHECKs will be enforced using triggers (MySQL ignores CHECK in some versions)
+);
+
+CREATE TABLE Victim (
+    victim_id       INT AUTO_INCREMENT PRIMARY KEY,
+    name            VARCHAR(100) NOT NULL,
+    age             INT,
+    gender          ENUM('Male','Female','Other'),
+    address         VARCHAR(255),
+    crime_id        INT NOT NULL,
+    CONSTRAINT fk_victim_crime FOREIGN KEY (crime_id) REFERENCES Crime(crime_id) ON DELETE CASCADE
+);
+
+CREATE TABLE Suspect (
+    suspect_id      INT AUTO_INCREMENT PRIMARY KEY,
+    name            VARCHAR(100) NOT NULL,
+    age             INT,
+    gender          ENUM('Male','Female','Other'),
+    address         VARCHAR(255),
+    prior_record_count INT DEFAULT 0,
+    status          VARCHAR(30) NOT NULL DEFAULT 'At Large',
+    crime_id        INT NOT NULL,
+    CONSTRAINT fk_suspect_crime FOREIGN KEY (crime_id) REFERENCES Crime(crime_id) ON DELETE CASCADE
+);
+
+CREATE TABLE Witness (
+    witness_id      INT AUTO_INCREMENT PRIMARY KEY,
+    name            VARCHAR(100) NOT NULL,
+    contact_info    VARCHAR(100),
+    statement       TEXT,
+    crime_id        INT NOT NULL,
+    CONSTRAINT fk_witness_crime FOREIGN KEY (crime_id) REFERENCES Crime(crime_id) ON DELETE CASCADE
+);
+
+CREATE TABLE Evidence (
+    evidence_id     INT AUTO_INCREMENT PRIMARY KEY,
+    crime_id        INT NOT NULL,
+    type            VARCHAR(50),
+    description     TEXT,
+    location_found  VARCHAR(255),
+    submitted_by    INT,
+    date_submitted  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_evidence_crime FOREIGN KEY (crime_id) REFERENCES Crime(crime_id) ON DELETE CASCADE,
+    CONSTRAINT fk_evidence_officer FOREIGN KEY (submitted_by) REFERENCES Police_Officer(officer_id)
+);
+
+CREATE TABLE Case_Assignment (
+    assignment_id   INT AUTO_INCREMENT PRIMARY KEY,
+    crime_id        INT NOT NULL,
+    officer_id      INT NOT NULL,
+    date_assigned   DATE DEFAULT NULL,
+    role            VARCHAR(100),
+    CONSTRAINT fk_assignment_crime FOREIGN KEY (crime_id) REFERENCES Crime(crime_id) ON DELETE CASCADE,
+    CONSTRAINT fk_assignment_officer FOREIGN KEY (officer_id) REFERENCES Police_Officer(officer_id),
+    CONSTRAINT unq_assignment UNIQUE (crime_id, officer_id)
+);
+
+CREATE TABLE Audit_Log (
+    log_id          INT AUTO_INCREMENT PRIMARY KEY,
+    table_name      VARCHAR(50) NOT NULL,
+    operation       ENUM('INSERT','UPDATE','DELETE','ALERT','SURGE') NOT NULL,
+    operation_time  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    user_id         INT,
+    old_data        TEXT,
+    new_data        TEXT,
+    CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES User_Login(user_id)
+);
+
+CREATE TABLE Investigation_Log (
+    log_id          INT AUTO_INCREMENT PRIMARY KEY,
+    crime_id        INT,
+    event_time      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    event_by        VARCHAR(100),
+    event_description TEXT,
+    CONSTRAINT fk_invest_crime FOREIGN KEY (crime_id) REFERENCES Crime(crime_id)
+);
+
+CREATE TABLE Alerts (
+    alert_id        INT AUTO_INCREMENT PRIMARY KEY,
+    alert_type      VARCHAR(50),
+    message         TEXT,
+    related_id      INT,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    is_resolved     BOOLEAN DEFAULT FALSE
+);
+
+-- Indexes for performance
+CREATE INDEX idx_crime_status ON Crime(status);
+CREATE INDEX idx_crime_date ON Crime(date_reported);
+CREATE INDEX idx_evidence_crime ON Evidence(crime_id);
+CREATE INDEX idx_assignment_officer ON Case_Assignment(officer_id);
+
+-- =========================
+-- SECTION 2: PROCEDURES & FUNCTIONS
+-- =========================
+
+DELIMITER //
+
+-- Add_New_Crime: inserts a new crime and generates a case_file_no
+CREATE PROCEDURE Add_New_Crime(
+    IN p_crime_type INT,
+    IN p_location INT,
+    IN p_date_reported DATE,
+    IN p_description TEXT,
+    IN p_created_by INT,
+    OUT p_new_crime_id INT
+)
+BEGIN
+    INSERT INTO Crime (crime_type_id, location_id, date_reported, status, description, created_by)
+    VALUES (p_crime_type, p_location, p_date_reported, 'Open', p_description, p_created_by);
+    SET p_new_crime_id = LAST_INSERT_ID();
+    UPDATE Crime
+    SET case_file_no = CONCAT('C-', p_new_crime_id)
+    WHERE crime_id = p_new_crime_id;
+
+    INSERT INTO Investigation_Log (crime_id, event_by, event_description)
+    VALUES (p_new_crime_id, (SELECT username FROM User_Login WHERE user_id = p_created_by LIMIT 1), 'Case created');
+
+    COMMIT;
+END;
+//
+
+-- Assign_Officer: assigns an available officer to an open case.
+CREATE PROCEDURE Assign_Officer(
+    IN p_crime_id INT,
+    IN p_officer_id INT,
+    IN p_role VARCHAR(100)
+)
+BEGIN
+    DECLARE v_status VARCHAR(30);
+    SELECT status INTO v_status FROM Crime WHERE crime_id = p_crime_id;
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Crime not found';
+    ELSEIF v_status = 'Closed' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot assign officer to a closed case';
+    ELSE
+        INSERT INTO Case_Assignment (crime_id, officer_id, date_assigned, role)
+        VALUES (p_crime_id, p_officer_id, CURDATE(), p_role);
+
+        UPDATE Police_Officer
+        SET active_cases = active_cases + 1
+        WHERE officer_id = p_officer_id;
+
+        INSERT INTO Investigation_Log (crime_id, event_by, event_description)
+        VALUES (p_crime_id, (SELECT username FROM User_Login WHERE officer_id = p_officer_id LIMIT 1), CONCAT('Officer assigned: ', p_role));
+
+        INSERT INTO Audit_Log (table_name, operation, user_id, new_data)
+        VALUES ('Case_Assignment','INSERT', (SELECT user_id FROM User_Login WHERE officer_id = p_officer_id LIMIT 1), CONCAT('Assigned officer ', p_officer_id, ' to crime ', p_crime_id));
+    END IF;
+END;
+//
+
+-- Close_Case: marks a case as closed and records closure date once investigation completes.
+CREATE PROCEDURE Close_Case(
+    IN p_crime_id INT,
+    IN p_closed_by VARCHAR(100)
+)
+BEGIN
+    UPDATE Crime
+    SET status = 'Closed',
+        date_closed = CURDATE()
+    WHERE crime_id = p_crime_id;
+
+    UPDATE Evidence
+    SET date_submitted = date_submitted -- no-op but placeholder; evidence locking handled by policy
+    WHERE crime_id = p_crime_id;
+
+    -- decrement active_cases for assigned officers
+    UPDATE Police_Officer p
+    JOIN (
+      SELECT officer_id FROM Case_Assignment WHERE crime_id = p_crime_id
+    ) ca ON p.officer_id = ca.officer_id
+    SET p.active_cases = GREATEST(0, p.active_cases - 1);
+
+    INSERT INTO Investigation_Log (crime_id, event_by, event_description)
+    VALUES (p_crime_id, p_closed_by, 'Case closed');
+
+    INSERT INTO Audit_Log (table_name, operation, new_data)
+    VALUES ('Crime','UPDATE', CONCAT('Case ', p_crime_id, ' closed by ', p_closed_by));
+
+    COMMIT;
+END;
+//
+
+-- Add_Suspect_Victim: transactional insert of a suspect and a victim for a crime
+CREATE PROCEDURE Add_Suspect_Victim(
+    IN p_crime_id INT,
+    IN p_suspect_name VARCHAR(100),
+    IN p_suspect_age INT,
+    IN p_suspect_gender ENUM('Male','Female','Other'),
+    IN p_victim_name VARCHAR(100),
+    IN p_victim_age INT,
+    IN p_victim_gender ENUM('Male','Female','Other')
+)
+BEGIN
+    START TRANSACTION;
+    INSERT INTO Suspect (name, age, gender, crime_id) VALUES (p_suspect_name, p_suspect_age, p_suspect_gender, p_crime_id);
+    INSERT INTO Victim (name, age, gender, crime_id) VALUES (p_victim_name, p_victim_age, p_victim_gender, p_crime_id);
+
+    INSERT INTO Investigation_Log (crime_id, event_by, event_description)
+    VALUES (p_crime_id, 'SYSTEM', 'Suspect and victim recorded together');
+
+    COMMIT;
+END;
+//
+
+-- Cursor-based example: lists crime count by location (crime-prone areas)
+CREATE PROCEDURE Crime_Prone_Areas()
+BEGIN
+    DECLARE done INT DEFAULT 0;
+    DECLARE v_loc INT;
+    DECLARE v_count INT;
+    DECLARE cur_loc CURSOR FOR SELECT location_id, COUNT(*) FROM Crime GROUP BY location_id;
+    DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
+
+    OPEN cur_loc;
+    read_loop: LOOP
+        FETCH cur_loc INTO v_loc, v_count;
+        IF done THEN
+            LEAVE read_loop;
+        END IF;
+        -- For demo: insert into Audit_Log or SELECT; here we insert into Audit_Log for record
+        INSERT INTO Audit_Log(table_name, operation, new_data)
+        VALUES ('Crime','ALERT', CONCAT('Location ', v_loc, ' has ', v_count, ' crimes'));
+    END LOOP;
+    CLOSE cur_loc;
+END;
+//
+
+-- Function: Crime_Count_By_Area
+CREATE FUNCTION Crime_Count_By_Area(p_area_id INT) RETURNS INT DETERMINISTIC
+BEGIN
+    DECLARE cnt INT;
+    SELECT COUNT(*) INTO cnt FROM Crime WHERE location_id = p_area_id;
+    RETURN cnt;
+END;
+//
+
+-- Function: Case_Duration - returns difference in days (nullable if open)
+CREATE FUNCTION Case_Duration(p_crime_id INT) RETURNS INT DETERMINISTIC
+BEGIN
+    DECLARE start_date DATE;
+    DECLARE end_date DATE;
+    SELECT date_reported, date_closed INTO start_date, end_date FROM Crime WHERE crime_id = p_crime_id;
+    IF start_date IS NULL THEN
+        RETURN NULL;
+    END IF;
+    IF end_date IS NULL THEN
+        RETURN NULL;
+    END IF;
+    RETURN DATEDIFF(end_date, start_date);
+END;
+//
+
+-- Function: Repeat_Offender_Count (number of crimes a suspect is associated with)
+CREATE FUNCTION Repeat_Offender_Count(p_suspect_id INT) RETURNS INT DETERMINISTIC
+BEGIN
+    DECLARE cnt INT;
+    SELECT COUNT(DISTINCT crime_id) INTO cnt FROM Suspect WHERE suspect_id = p_suspect_id;
+    RETURN cnt;
+END;
+//
+
+DELIMITER ;
+
+-- =========================
+-- SECTION 3: TRIGGERS
+-- =========================
+
+-- Validation triggers for statuses (MySQL CHECK not always enforced)
+DELIMITER //
+CREATE TRIGGER trg_Validate_Crime_Status
+BEFORE INSERT ON Crime
+FOR EACH ROW
+BEGIN
+    IF NEW.status NOT IN ('Open','Under Investigation','Closed') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invalid crime status';
+    END IF;
+END;
+//
+
+CREATE TRIGGER trg_Validate_Suspect_Status
+BEFORE INSERT ON Suspect
+FOR EACH ROW
+BEGIN
+    IF NEW.status NOT IN ('At Large','Arrested') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invalid suspect status';
+    END IF;
+END;
+//
+
+-- Validate on update too
+CREATE TRIGGER trg_Validate_Suspect_Status_Update
+BEFORE UPDATE ON Suspect
+FOR EACH ROW
+BEGIN
+    IF NEW.status NOT IN ('At Large','Arrested') THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invalid suspect status';
+    END IF;
+END;
+//
+
+-- Before insert on Crime: ensure location exists
+CREATE TRIGGER trg_BI_Crime
+BEFORE INSERT ON Crime
+FOR EACH ROW
+BEGIN
+    IF NEW.location_id IS NULL OR (SELECT COUNT(*) FROM Location WHERE location_id = NEW.location_id) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invalid location for crime';
+    END IF;
+END;
+//
+
+-- Before inserting an Assignment, ensure officer and crime exist
+CREATE TRIGGER trg_BI_CaseAssignment
+BEFORE INSERT ON Case_Assignment
+FOR EACH ROW
+BEGIN
+    IF (SELECT COUNT(*) FROM Police_Officer WHERE officer_id = NEW.officer_id) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invalid officer for assignment';
+    END IF;
+    IF (SELECT COUNT(*) FROM Crime WHERE crime_id = NEW.crime_id) = 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Invalid crime for assignment';
+    END IF;
+END;
+//
+
+-- After inserting an Assignment, increment the officer's active case count
+CREATE TRIGGER trg_AI_CaseAssignment
+AFTER INSERT ON Case_Assignment
+FOR EACH ROW
+BEGIN
+    UPDATE Police_Officer
+    SET active_cases = active_cases + 1
+    WHERE officer_id = NEW.officer_id;
+END;
+//
+
+-- After updating a Suspect: if all suspects for a crime are 'Arrested', close the case
+CREATE TRIGGER trg_AU_Suspect
+AFTER UPDATE ON Suspect
+FOR EACH ROW
+BEGIN
+    IF NEW.status = 'Arrested' THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM Suspect
+            WHERE crime_id = NEW.crime_id
+              AND status <> 'Arrested'
+        ) THEN
+            UPDATE Crime
+            SET status = 'Closed',
+                date_closed = CURDATE()
+            WHERE crime_id = NEW.crime_id;
+
+            -- decrement active_cases for assigned officers
+            UPDATE Police_Officer p
+            JOIN Case_Assignment ca ON p.officer_id = ca.officer_id
+            SET p.active_cases = GREATEST(0, p.active_cases - 1)
+            WHERE ca.crime_id = NEW.crime_id;
+
+            INSERT INTO Alerts (alert_type, message, related_id)
+            VALUES ('Auto-Close', CONCAT('Case auto-closed as all suspects arrested for crime ', NEW.crime_id), NEW.crime_id);
+
+            INSERT INTO Audit_Log (table_name, operation, new_data)
+            VALUES ('Crime','UPDATE', CONCAT('Auto-closed crime ', NEW.crime_id));
+        END IF;
+    END IF;
+END;
+//
+
+-- Before deleting a Crime: prevent deletion if case is active or evidence exists
+CREATE TRIGGER trg_BD_Crime
+BEFORE DELETE ON Crime
+FOR EACH ROW
+BEGIN
+    IF OLD.status <> 'Closed' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot delete an active case';
+    END IF;
+    IF (SELECT COUNT(*) FROM Evidence WHERE crime_id = OLD.crime_id) > 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot delete case with evidence';
+    END IF;
+END;
+//
+
+-- Before deleting Evidence: prevent deletion if case is still active
+CREATE TRIGGER trg_BD_Evidence
+BEFORE DELETE ON Evidence
+FOR EACH ROW
+BEGIN
+    DECLARE caseStatus VARCHAR(30);
+    SELECT status INTO caseStatus FROM Crime WHERE crime_id = OLD.crime_id;
+    IF caseStatus <> 'Closed' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot delete evidence for an active case';
+    END IF;
+END;
+//
+
+-- Crime surge detection trigger (inserts alert if crimes in same location > threshold in last 30 days)
+CREATE TRIGGER trg_Crime_Surge
+AFTER INSERT ON Crime
+FOR EACH ROW
+BEGIN
+    DECLARE cnt INT;
+    SELECT COUNT(*) INTO cnt
+    FROM Crime
+    WHERE location_id = NEW.location_id
+      AND date_reported >= DATE_SUB(CURDATE(), INTERVAL 30 DAY);
+
+    IF cnt > 5 THEN
+        INSERT INTO Alerts (alert_type, message, related_id)
+        VALUES ('Crime Surge', CONCAT('Crime surge detected in location ', NEW.location_id, ' with ', cnt, ' cases in last 30 days'), NEW.location_id);
+
+        INSERT INTO Audit_Log (table_name, operation, new_data)
+        VALUES ('Crime', 'SURGE', CONCAT('Surge at location ', NEW.location_id, ' count=', cnt));
+    END IF;
+END;
+//
+
+-- Audit triggers
+CREATE TRIGGER trg_Audit_Crime_Insert
+AFTER INSERT ON Crime
+FOR EACH ROW
+BEGIN
+    INSERT INTO Audit_Log(table_name, operation, new_data)
+    VALUES ('Crime','INSERT', NEW.description);
+END;
+//
+
+CREATE TRIGGER trg_Audit_Crime_Update
+AFTER UPDATE ON Crime
+FOR EACH ROW
+BEGIN
+    INSERT INTO Audit_Log(table_name, operation, old_data, new_data)
+    VALUES ('Crime','UPDATE', OLD.status, NEW.status);
+END;
+//
+
+CREATE TRIGGER trg_Audit_Crime_Delete
+AFTER DELETE ON Crime
+FOR EACH ROW
+BEGIN
+    INSERT INTO Audit_Log(table_name, operation, old_data)
+    VALUES ('Crime','DELETE', OLD.case_file_no);
+END;
+//
+
+CREATE TRIGGER trg_Audit_Evidence_Insert
+AFTER INSERT ON Evidence
+FOR EACH ROW
+BEGIN
+    INSERT INTO Audit_Log(table_name, operation, new_data)
+    VALUES ('Evidence','INSERT', NEW.description);
+END;
+//
+
+CREATE TRIGGER trg_Audit_Suspect_Update
+AFTER UPDATE ON Suspect
+FOR EACH ROW
+BEGIN
+    INSERT INTO Audit_Log(table_name, operation, old_data, new_data)
+    VALUES ('Suspect','UPDATE', OLD.status, NEW.status);
+END;
+//
+
+CREATE TRIGGER trg_Audit_Assignment
+AFTER INSERT ON Case_Assignment
+FOR EACH ROW
+BEGIN
+    INSERT INTO Audit_Log(table_name, operation, new_data)
+    VALUES ('Case_Assignment','INSERT', CONCAT('Officer ', NEW.officer_id, ' assigned to crime ', NEW.crime_id));
+END;
+//
+
+DELIMITER ;
+
+-- =========================
+-- SECTION 4: VIEWS
+-- =========================
+
+CREATE VIEW Active_Investigations AS
+SELECT c.crime_id, c.case_file_no, c.date_reported, c.status,
+       p.officer_id, p.name AS officer_name
+FROM Crime c
+JOIN Case_Assignment ca ON c.crime_id = ca.crime_id
+JOIN Police_Officer p ON ca.officer_id = p.officer_id
+WHERE c.status <> 'Closed';
+
+CREATE VIEW Solved_Cases_Summary AS
+SELECT c.crime_id, c.case_file_no, c.date_reported, c.date_closed,
+       p.officer_id, p.name AS officer_name
+FROM Crime c
+JOIN Case_Assignment ca ON c.crime_id = ca.crime_id
+JOIN Police_Officer p ON ca.officer_id = p.officer_id
+WHERE c.status = 'Closed';
+
+CREATE VIEW Repeat_Offenders AS
+SELECT suspect_id, name, COUNT(DISTINCT crime_id) AS cases_involved
+FROM Suspect
+GROUP BY suspect_id, name
+HAVING COUNT(DISTINCT crime_id) > 1;
+
+CREATE VIEW Officer_Workload AS
+SELECT officer_id, name, badge_no, active_cases
+FROM Police_Officer;
+
+CREATE VIEW Crime_Overview AS
+SELECT c.crime_id, c.case_file_no, ct.name AS crime_type, l.area_name, c.date_reported, c.status, c.description
+FROM Crime c
+JOIN Crime_Type ct ON c.crime_type_id = ct.crime_type_id
+JOIN Location l ON c.location_id = l.location_id;
+
+-- =========================
+-- SECTION 5: EVENTS (scheduler) - Inactive case alerts (>60 days)
+-- =========================
+
+CREATE EVENT IF NOT EXISTS evt_inactive_cases
+ON SCHEDULE EVERY 1 DAY
+DO
+    INSERT INTO Alerts (alert_type, message, related_id)
+    SELECT 'Inactive Case',
+           CONCAT('Case ', crime_id, ' inactive for over 60 days; last updated ', DATE_FORMAT(last_updated, '%Y-%m-%d')),
+           crime_id
+    FROM Crime
+    WHERE status <> 'Closed'
+      AND DATEDIFF(CURDATE(), DATE(last_updated)) > 60;
+
+-- =========================
+-- SECTION 6: SAMPLE DATA
+-- =========================
+
+-- Crime types
+INSERT INTO Crime_Type (name) VALUES ('Theft'), ('Assault'), ('Cybercrime'), ('Robbery');
+
+-- Locations
+INSERT INTO Location (area_name, address) VALUES
+('Downtown', '123 Main St'),
+('Uptown', '456 High St'),
+('Suburbs', '789 Elm St'),
+('Sector 18', 'Noida Sector 18');
+
+-- Police Officers
+INSERT INTO Police_Officer (name, Officer_rank, department, badge_no, contact) VALUES
+('John Doe', 'Inspector', 'Theft Division', 'B1001', '9999000001'),
+('Mary Smith', 'Sergeant', 'Assault Unit', 'B1002', '9999000002'),
+('Sam Lee', 'Lieutenant', 'Cybercrime Unit', 'B1003', '9999000003');
+
+-- Users (hashed password examples using SHA2)
+INSERT INTO User_Login (username, password_hash, role, officer_id) VALUES
+('admin', SHA2('admin123', 256), 'Administrator', NULL),
+('jdoe', SHA2('password', 256), 'Officer', 1),
+('clerk1', SHA2('clerkpass', 256), 'Clerk', NULL);
+
+-- Crimes
+INSERT INTO Crime (case_file_no, crime_type_id, location_id, date_reported, status, description, created_by)
+VALUES ('C-1001', 1, 1, '2025-10-01', 'Open', 'Theft at local store', 1),
+       ('C-1002', 2, 2, '2025-10-05', 'Under Investigation', 'Assault in park', 1),
+       ('C-1003', 3, 1, '2025-09-20', 'Open', 'Cyber attack on company', 1);
+
+-- Assignments
+INSERT INTO Case_Assignment (crime_id, officer_id, date_assigned, role) VALUES
+(1, 1, '2025-10-02', 'Lead Investigator'),
+(2, 2, '2025-10-06', 'Investigator'),
+(3, 3, '2025-09-21', 'Cyber Lead');
+
+-- Victims
+INSERT INTO Victim (name, age, gender, address, crime_id) VALUES
+('Alice Brown', 30, 'Female', '321 Oak St', 1),
+('Bob Green', 25, 'Male', '654 Pine St', 2);
+
+-- Suspects
+INSERT INTO Suspect (name, age, gender, address, prior_record_count, status, crime_id) VALUES
+('Eve Black', 28, 'Female', '987 Birch St', 1, 'At Large', 1),
+('Tom White', 35, 'Male', '234 Cedar St', 0, 'Arrested', 3);
+
+-- Witnesses
+INSERT INTO Witness (name, contact_info, statement, crime_id) VALUES
+('Carol King', 'carol.king@example.com', 'Saw a suspicious person.', 1),
+('Dan Holt', 'dan.holt@example.com', 'Heard noise and saw the suspect.', 1);
+
+-- Evidence
+INSERT INTO Evidence (crime_id, type, description, location_found, submitted_by) VALUES
+(1, 'Physical', 'Stolen wallet found nearby', '5th Ave', 1),
+(3, 'Digital', 'Malicious email trace', 'Email server log', 3);
+
+-- Investigation logs (sample)
+INSERT INTO Investigation_Log (crime_id, event_by, event_description) VALUES
+(1, 'jdoe', 'Initial investigation started'),
+(1, 'clerk1', 'Evidence submitted'),
+(2, 'jdoe', 'Witness interviewed');
+
+-- Commit sample data
+COMMIT;
+
+-- =========================
+-- SECTION 7: USAGE EXAMPLES (run after above)
+-- =========================
+-- Add a new crime example:
+CALL Add_New_Crime(1, 1, '2025-11-01', 'Mobile snatching case', 1, @newid);
+SELECT @newid;
+
+-- Get crime counts by area:
+SELECT Crime_Count_By_Area(1) AS CrimesInArea1;
+
+-- Get active investigations:
+SELECT * FROM Active_Investigations;
+
+-- Get repeat offenders:
+SELECT * FROM Repeat_Offenders;
+SELECT * FROM Crime;
+SELECT * FROM Case_Assignment;
+SELECT * FROM Active_Investigations;
+SELECT * FROM Solved_Cases_Summary;
+SELECT Crime_Count_By_Area(1);
+SELECT crime_id, Case_Duration(crime_id) FROM Crime;
+UPDATE Suspect
+SET status = 'Arrested'
+WHERE suspect_id = 1;
+SELECT crime_id, status, date_closed FROM Crime;
+
+SELECT * FROM Crime;
+
+-- =========================
+-- END OF final_project.sql
+-- =========================
